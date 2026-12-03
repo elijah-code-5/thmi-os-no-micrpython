@@ -1,0 +1,8 @@
+{
+  "name": "T-HMI OS",
+  "version": "1.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    { "chipFamily": "ESP32-S3", "parts": [ { "path": "thmi-os.bin", "offset": 0 } ] }
+  ]
+}

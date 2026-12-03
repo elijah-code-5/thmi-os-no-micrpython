@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=T-HMI OS Installer
+Exec=thmi-installer
+Icon=thmi-installer
+Categories=Utility;
+Terminal=false

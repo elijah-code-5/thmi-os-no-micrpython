@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>T-HMI OS Installer</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10.0.1/dist/web/install-button.js?module"></script>
+<style>body{font-family:system-ui;max-width:520px;margin:40px auto;padding:0 16px;text-align:center}
+li{text-align:left;margin:8px 0}</style></head>
+<body>
+<h1>T-HMI OS</h1>
+<p><a href="T-HMI-Installer.AppImage" download><b>Linux: download the AppImage installer</b></a> (right-click, Properties, allow running as program, double-click)</p>
+<p>Plug your LilyGO T-HMI into USB, then click:</p>
+<esp-web-install-button manifest="manifest.json"></esp-web-install-button>
+<h2>Bluetooth bridge (second board)</h2>
+<p>Plug in the ESP32 DevKit / Freenove board and click:</p>
+<esp-web-install-button manifest="manifest-bt.json"></esp-web-install-button>
+<p>Wiring: T-HMI BCLK 17 &rarr; board pin 26, LRC 18 &rarr; 25, DOUT 21 &rarr; 22, GND &rarr; GND. Put the headphones in pairing mode and power the board.</p>
+<ol>
+<li>Use Chrome or Edge on a computer.</li>
+<li>If it doesn't connect: hold the BOOT button on the T-HMI, plug in USB, then click Install.</li>
+<li>Put MP3 files in a folder named <b>music</b> on the microSD card.</li>
+</ol>
+</body></html>

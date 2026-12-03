@@ -1,0 +1,8 @@
+{
+  "name": "Bluetooth Bridge",
+  "version": "1.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    { "chipFamily": "ESP32", "parts": [ { "path": "btbridge.bin", "offset": 4096 } ] }
+  ]
+}

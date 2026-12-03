@@ -1,0 +1,58 @@
+name: Build and publish flasher
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install platformio esptool==4.8.1 pyinstaller
+      - name: Set headphone name
+        run: |
+          N=$(head -1 headphone_name.txt | tr -d '\r\n"\\')
+          echo "#define HEADPHONE_NAME \"$N\"" > bt_src/name.h
+      - run: pio run
+      - name: Merge into one flashable file
+        run: |
+          B=.pio/build/thmi
+          BOOT=$(find ~/.platformio -name boot_app0.bin | head -1)
+          mkdir -p site
+          python -m esptool --chip esp32s3 merge_bin -o site/thmi-os.bin \
+            --flash_mode dio --flash_size 16MB \
+            0x0 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 $BOOT 0x10000 $B/firmware.bin
+          python -m esptool --chip esp32 merge_bin -o site/btbridge.bin \
+            --flash_mode dio --flash_size 4MB \
+            0x1000 .pio/build/btbridge/bootloader.bin 0x8000 .pio/build/btbridge/partitions.bin 0xe000 $BOOT 0x10000 .pio/build/btbridge/firmware.bin
+          cp web/* site/
+      - name: Build AppImage
+        run: |
+          pyinstaller --onefile --name thmi-installer \
+            --add-data "site/thmi-os.bin:." --add-data "site/btbridge.bin:." \
+            --collect-all esptool installer/flasher.py
+          mkdir -p AppDir/usr/bin
+          cp dist/thmi-installer AppDir/usr/bin/
+          cp installer/AppRun installer/thmi-installer.desktop AppDir/
+          cp installer/icon.png AppDir/thmi-installer.png
+          chmod +x AppDir/AppRun
+          curl -L -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir site/T-HMI-Installer.AppImage
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.d.outputs.page_url }}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4
