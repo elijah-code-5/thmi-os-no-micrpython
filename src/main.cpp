@@ -58,7 +58,7 @@ uint16_t xfer(uint8_t cmd) {
   uint16_t v = 0;
   for (int i = 7; i >= 0; i--) { digitalWrite(T_MOSI, (cmd >> i) & 1); digitalWrite(T_SCLK, HIGH); digitalWrite(T_SCLK, LOW); }
   for (int i = 0; i < 16; i++) { digitalWrite(T_SCLK, HIGH); digitalWrite(T_SCLK, LOW); v = (v << 1) | digitalRead(T_MISO); }
-  return v >> 4;
+  return (v >> 3) & 0x0FFF;  // 1 busy bit, 12 data bits, 3 pad bits
 }
 int rawX = 0, rawY = 0, rawZ = 0;
 bool getTouch(int &x, int &y) {
