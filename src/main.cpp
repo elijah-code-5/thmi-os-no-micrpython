@@ -60,15 +60,22 @@ uint16_t xfer(uint8_t cmd) {
   for (int i = 0; i < 16; i++) { digitalWrite(T_SCLK, HIGH); digitalWrite(T_SCLK, LOW); v = (v << 1) | digitalRead(T_MISO); }
   return v >> 4;
 }
+int rawX = 0, rawY = 0, rawZ = 0;
 bool getTouch(int &x, int &y) {
+  bool irq = digitalRead(T_IRQ) == LOW;
   digitalWrite(T_CS, LOW);
   uint32_t ax = 0, ay = 0; int n = 4;
-  uint16_t z = xfer(0xB1);
+  uint16_t z1 = xfer(0xB1);
+  uint16_t z2 = xfer(0xC1);
   for (int i = 0; i < n; i++) { ax += xfer(0x91); ay += xfer(0xD1); }
   xfer(0x90);
   digitalWrite(T_CS, HIGH);
-  if (z < 150) return false;
-  float rx = ax / n, ry = ay / n;
+  rawX = ax / n; rawY = ay / n; rawZ = z1;
+  // pressed if the IRQ line is low, or pressure/position look real (not floating 0 / 4095)
+  bool valid = rawX > 100 && rawX < 4000 && rawY > 100 && rawY < 4000;
+  bool pressed = irq || (z1 > 80 && valid) || (z1 + 4095 - z2 > 80 && valid);
+  if (!pressed || !valid) return false;
+  float rx = rawX, ry = rawY;
   if (tSwap) { float t = rx; rx = ry; ry = t; }
   float fx = constrain((rx - 200) / 3700.0, 0.0, 1.0);
   float fy = constrain((ry - 200) / 3700.0, 0.0, 1.0);
@@ -422,7 +429,7 @@ void goHome() { screen = HOME; drawHome(); }
 void setup() {
   pinMode(PIN_PWR_EN, OUTPUT); digitalWrite(PIN_PWR_EN, HIGH);
   pinMode(PIN_PWR_ON, OUTPUT); digitalWrite(PIN_PWR_ON, HIGH);
-  pinMode(T_SCLK, OUTPUT); pinMode(T_MOSI, OUTPUT); pinMode(T_MISO, INPUT); pinMode(T_CS, OUTPUT);
+  pinMode(T_SCLK, OUTPUT); pinMode(T_MOSI, OUTPUT); pinMode(T_MISO, INPUT); pinMode(T_CS, OUTPUT); pinMode(T_IRQ, INPUT_PULLUP);
   digitalWrite(T_CS, HIGH); digitalWrite(T_SCLK, LOW);
   tft.init(); tft.setRotation(0); tft.fillScreen(TFT_BLACK);
   pinMode(TFT_BL, OUTPUT); digitalWrite(TFT_BL, HIGH);
@@ -434,10 +441,18 @@ void setup() {
   drawHome();
 }
 
+uint32_t lastDbg = 0;
+void touchDebug() {
+  if (screen != HOME || millis() - lastDbg < 250) return;
+  lastDbg = millis();
+  tft.fillRect(0, 300, 240, 20, TFT_BLACK);
+  tft.setTextColor(TFT_YELLOW, TFT_BLACK); tft.setTextDatum(ML_DATUM);
+  tft.drawString("irq" + String(digitalRead(T_IRQ)) + " z" + String(rawZ) + " x" + String(rawX) + " y" + String(rawY), 4, 310, 2);
+}
 bool wasDown = false;
 void loop() {
   if (trackEnded) { trackEnded = false; stopAudio(); if (screen == BROWSE_MUSIC) drawBrowser(); }
-  int x, y; bool down = getTouch(x, y);
+  int x, y; bool down = getTouch(x, y); touchDebug();
   if (screen == NOTES) {
     if (down) handleNotes(x, y, !wasDown); else lx = -1;
     if (screen == HOME) drawHome();
