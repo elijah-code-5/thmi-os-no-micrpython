@@ -53,7 +53,7 @@ def flash(chip, binfile, offset):
     threading.Thread(target=run, daemon=True).start()
 
 b1 = ttk.Button(btns, text="Install T-HMI OS", command=lambda: flash("esp32s3", "thmi-os.bin", "0x0"))
-b2 = ttk.Button(btns, text="Install Bluetooth bridge (ESP32 board)", command=lambda: flash("esp32", "btbridge.bin", "0x1000"))
+b2 = ttk.Button(btns, text="Install Bluetooth bridge (ESP32 board)", command=lambda: flash("esp32", "btbridge.bin", "0x0"))
 b1.pack(side="left", padx=4); b2.pack(side="left", padx=4)
 refresh()
 root.mainloop()
