@@ -1,27 +1,36 @@
 // Bluetooth audio bridge for a classic ESP32 (DevKit / Freenove car board).
-// Receives I2S audio from the T-HMI and sends it to Bluetooth headphones (A2DP).
-// Clock drift between the two boards is absorbed by a ring buffer that drops or repeats
-// one frame at a time when it gets too full or too empty, so there is no stutter.
+// Receives I2S audio from the T-HMI, sends it to Bluetooth headphones (A2DP).
+// The T-HMI's Bluetooth screen talks to this board over a 2-wire serial link:
+//   T-HMI -> bridge: PING, SCAN-less FORGET, SET:<name>, VOL:<0-100>
+//   bridge -> T-HMI: ST:<scanning|connecting|connected>:<name>, DEV:<name>
+// Clock drift between the two boards is absorbed by a ring buffer (drops/repeats one frame).
 #include <Arduino.h>
+#include <Preferences.h>
 #include "BluetoothA2DPSource.h"
 #include "driver/i2s.h"
 #include "name.h"
 
-// Wire T-HMI -> this board:  BCLK->26   LRC->25   DOUT->22   GND->GND
+// Wire T-HMI -> this board:
+//   audio:  T-HMI BCLK -> 26, LRC -> 25, DATA -> 22
+//   serial: T-HMI TX -> 18 (bridge RX), T-HMI RX <- 19 (bridge TX)
+//   plus GND <-> GND
 #define I2S_BCK 26
 #define I2S_WS 25
 #define I2S_DIN 22
+#define UART_RX 18
+#define UART_TX 19
 
-#define RING 8192            // frames (~185 ms at 44.1 kHz), must be power of 2
-#define PRIME 3000           // start sending after this many frames are buffered
-#define HIGH_MARK 5200       // too full  -> drop a frame
-#define LOW_MARK 1200        // too empty -> repeat a frame
+#define RING 8192
+#define PRIME 3000
+#define HIGH_MARK 5200
+#define LOW_MARK 1200
 
-static uint32_t ring[RING];  // one frame = left + right int16 packed
+static uint32_t ring[RING];
 static volatile uint32_t head = 0, tail = 0;
 static bool primed = false;
 BluetoothA2DPSource a2dp;
-
+Preferences prefs;
+String savedName;
 static inline uint32_t level() { return head - tail; }
 
 void readerTask(void *) {
@@ -31,7 +40,7 @@ void readerTask(void *) {
     i2s_read(I2S_NUM_0, tmp, sizeof tmp, &got, 50 / portTICK_PERIOD_MS);
     uint32_t n = got / 4;
     for (uint32_t i = 0; i < n; i++) {
-      if (level() >= RING - 1) break;           // full: drop newest
+      if (level() >= RING - 1) break;
       ring[head & (RING - 1)] = tmp[i];
       __sync_synchronize();
       head = head + 1;
@@ -42,13 +51,12 @@ void readerTask(void *) {
 int32_t getFrames(Frame *frames, int32_t count) {
   uint32_t lv = level();
   if (!primed) { if (lv >= PRIME) primed = true; }
-  else if (lv < (uint32_t)count) primed = false;   // underrun: rebuffer
+  else if (lv < (uint32_t)count) primed = false;
   if (!primed) { memset(frames, 0, count * 4); return count; }
-
-  if (lv > HIGH_MARK) tail = tail + 1;             // drift: skip one frame
+  if (lv > HIGH_MARK) tail = tail + 1;
   static uint32_t last = 0;
   int32_t i = 0;
-  if (lv < LOW_MARK) { memcpy(&frames[i++], &last, 4); }   // drift: repeat one frame
+  if (lv < LOW_MARK) { memcpy(&frames[i++], &last, 4); }
   for (; i < count; i++) {
     last = ring[tail & (RING - 1)];
     memcpy(&frames[i], &last, 4);
@@ -58,7 +66,31 @@ int32_t getFrames(Frame *frames, int32_t count) {
   return count;
 }
 
+// called for every device found while searching; true = connect to it
+bool onFound(const char *ssid, esp_bd_addr_t addr, int rssi) {
+  if (ssid && ssid[0]) { Serial2.print("DEV:"); Serial2.print(ssid); Serial2.print('\n'); }
+  return savedName.length() && savedName == ssid;
+}
+
+void sendStatus() {
+  const char *st = a2dp.is_connected() ? "connected" : (savedName.length() ? "connecting" : "scanning");
+  Serial2.print("ST:"); Serial2.print(st); Serial2.print(':'); Serial2.print(savedName); Serial2.print('\n');
+}
+
+void handleLine(String l) {
+  l.trim();
+  if (l == "PING") sendStatus();
+  else if (l == "FORGET") { prefs.putString("bt", ""); delay(100); ESP.restart(); }
+  else if (l.startsWith("SET:")) { prefs.putString("bt", l.substring(4)); delay(100); ESP.restart(); }
+  else if (l.startsWith("VOL:")) { int v = constrain(l.substring(4).toInt(), 0, 100); a2dp.set_volume(v * 127 / 100); }
+}
+
 void setup() {
+  Serial2.begin(115200, SERIAL_8N1, UART_RX, UART_TX);
+  prefs.begin("bridge", false);
+  savedName = prefs.getString("bt", HEADPHONE_NAME);
+  if (savedName == "MyHeadphones") savedName = prefs.getString("bt", "");   // placeholder = not configured
+
   i2s_config_t cfg = {};
   cfg.mode = (i2s_mode_t)(I2S_MODE_SLAVE | I2S_MODE_RX);
   cfg.sample_rate = 44100;
@@ -77,9 +109,19 @@ void setup() {
   pins.data_in_num = I2S_DIN;
   i2s_set_pin(I2S_NUM_0, &pins);
   xTaskCreatePinnedToCore(readerTask, "i2sin", 4096, NULL, 5, NULL, 1);
+
   a2dp.set_auto_reconnect(true);
+  a2dp.set_ssid_callback(onFound);
   a2dp.set_data_callback_in_frames(getFrames);
-  a2dp.start(HEADPHONE_NAME);
+  a2dp.start("bridge");
+  a2dp.set_volume(76);
 }
 
-void loop() { delay(1000); }
+void loop() {
+  static String line;
+  while (Serial2.available()) {
+    char c = Serial2.read();
+    if (c == '\n') { handleLine(line); line = ""; } else if (line.length() < 80) line += c;
+  }
+  delay(5);
+}
