@@ -223,7 +223,7 @@ std::vector<String> names, urls;
 std::vector<bool> isDir;
 String curDir = "/";
 float scrollY = 0, scrollV = 0;
-const int LIST_Y = 28, LIST_H = 240, RH = 34;
+const int LIST_Y = 28, LIST_H = 240, ROWH = 34;
 void openEpisodes(int idx);
 void downloadEpisode(int idx);
 void playVideo(const String &path);
@@ -378,7 +378,7 @@ void playVideo(const String &path) {
 // ---------- screen: lists ----------
 void listUpdateDraw() {
   int n = names.size();
-  float maxScroll = max(0, n * RH - LIST_H);
+  float maxScroll = max(0, n * ROWH - LIST_H);
   if (dragging && isDown) { scrollY -= dragDy; scrollV = scrollV * 0.4f + (-dragDy) * 0.6f; }
   else if (!isDown) { scrollY += scrollV; scrollV *= 0.93f; if (fabsf(scrollV) < 0.25f) scrollV = 0; }
   if (scrollY < 0) { scrollY = 0; scrollV = 0; }
@@ -387,7 +387,7 @@ void listUpdateDraw() {
 
   // taps
   if (tapped && tapY >= LIST_Y && tapY < LIST_Y + LIST_H) {
-    int idx = (int)((tapY - LIST_Y + scrollY) / RH);
+    int idx = (int)((tapY - LIST_Y + scrollY) / ROWH);
     if (idx >= 0 && idx < n) {
       statusMsg = "";
       if (kind == K_FEEDS) openEpisodes(idx);
@@ -410,16 +410,16 @@ void listUpdateDraw() {
 
   if (!dirty) return;
   fb.fillSprite(C_BG);
-  int pressedIdx = (isDown && !dragging && pressY >= LIST_Y && pressY < LIST_Y + LIST_H) ? (int)((pressY - LIST_Y + scrollY) / RH) : -1;
+  int pressedIdx = (isDown && !dragging && pressY >= LIST_Y && pressY < LIST_Y + LIST_H) ? (int)((pressY - LIST_Y + scrollY) / ROWH) : -1;
   fb.setTextDatum(ML_DATUM);
   for (int i = 0; i < n; i++) {
-    float y = LIST_Y + i * RH - scrollY;
-    if (y > FY || y + RH < LIST_Y) continue;
-    if (i == pressedIdx) fb.fillRect(0, (int)y, W, RH, rgb(40, 70, 120));
+    float y = LIST_Y + i * ROWH - scrollY;
+    if (y > FY || y + ROWH < LIST_Y) continue;
+    if (i == pressedIdx) fb.fillRect(0, (int)y, W, ROWH, rgb(40, 70, 120));
     fb.fillRect(8, (int)y + 11, 10, 12, isDir[i] ? TFT_YELLOW : (kind == K_VIDEO ? TFT_MAGENTA : TFT_CYAN));
     fb.setTextColor(C_TXT, i == pressedIdx ? rgb(40, 70, 120) : C_BG);
-    fb.drawString(shorten(names[i], 25), 26, (int)y + RH / 2, 2);
-    fb.drawFastHLine(0, (int)y + RH - 1, W, C_LINE);
+    fb.drawString(shorten(names[i], 25), 26, (int)y + ROWH / 2, 2);
+    fb.drawFastHLine(0, (int)y + ROWH - 1, W, C_LINE);
   }
   if (n == 0) { fb.setTextColor(C_DIM, C_BG); fb.drawString(sdOk ? "Nothing here" : "No SD card", 10, LIST_Y + 20, 2); }
   fb.fillRect(0, FY, W, H - FY, C_BG);
@@ -432,7 +432,7 @@ void listUpdateDraw() {
   fbButton(123, FY + 18, 54, 30, "Vol-", rgb(70, 70, 90), held(123, FY + 18, 54, 30));
   fbButton(183, FY + 18, 54, 30, "Vol+", rgb(70, 70, 90), held(183, FY + 18, 54, 30));
   // scrollbar
-  if (maxScroll > 0) { int bh = max(20, (int)(LIST_H * LIST_H / (float)(n * RH))); int by = LIST_Y + (int)((LIST_H - bh) * scrollY / maxScroll); fb.fillRoundRect(W - 4, by, 3, bh, 1, C_DIM); }
+  if (maxScroll > 0) { int bh = max(20, (int)(LIST_H * LIST_H / (float)(n * ROWH))); int by = LIST_Y + (int)((LIST_H - bh) * scrollY / maxScroll); fb.fillRoundRect(W - 4, by, 3, bh, 1, C_DIM); }
 }
 
 // ---------- screen: notes (smoothed ink) ----------
