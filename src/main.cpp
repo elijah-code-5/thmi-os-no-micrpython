@@ -53,35 +53,36 @@ void downloadEpisode(int idx);
 void playVideo(const String &path);
 void drawBrowser();
 
-// ---------- touch (bit-banged XPT2046) ----------
-uint16_t xfer(uint8_t cmd) {
-  uint16_t v = 0;
-  for (int i = 7; i >= 0; i--) { digitalWrite(T_MOSI, (cmd >> i) & 1); digitalWrite(T_SCLK, HIGH); digitalWrite(T_SCLK, LOW); }
-  for (int i = 0; i < 16; i++) { digitalWrite(T_SCLK, HIGH); digitalWrite(T_SCLK, LOW); v = (v << 1) | digitalRead(T_MISO); }
-  return (v >> 3) & 0x0FFF;  // 1 busy bit, 12 data bits, 3 pad bits
-}
+// ---------- touch (XPT2046 on hardware SPI, same method as LilyGO's official T-HMI example) ----------
+#include <SPI.h>
+#define SPI_SETTING SPISettings(2000000, MSBFIRST, SPI_MODE0)
 int rawX = 0, rawY = 0, rawZ = 0;
+static int16_t bestTwoAvg(int16_t x, int16_t y, int16_t z) {
+  int16_t da = abs(x - y), db = abs(x - z), dc = abs(z - y);
+  if (da <= db && da <= dc) return (x + y) >> 1;
+  if (db <= da && db <= dc) return (x + z) >> 1;
+  return (y + z) >> 1;
+}
 bool getTouch(int &x, int &y) {
-  bool irq = digitalRead(T_IRQ) == LOW;
+  if (digitalRead(T_IRQ) == HIGH) return false;   // IRQ low = finger down
+  int16_t d[6];
+  SPI.beginTransaction(SPI_SETTING);
   digitalWrite(T_CS, LOW);
-  uint32_t ax = 0, ay = 0; int n = 4;
-  uint16_t z1 = xfer(0xB1);
-  uint16_t z2 = xfer(0xC1);
-  for (int i = 0; i < n; i++) { ax += xfer(0x91); ay += xfer(0xD1); }
-  xfer(0x90);
+  SPI.transfer16(0xB0); SPI.transfer16(0xC0);
+  d[0] = SPI.transfer16(0x90) >> 4; d[1] = SPI.transfer16(0xD0) >> 4;
+  d[2] = SPI.transfer16(0x90) >> 4; d[3] = SPI.transfer16(0xD0) >> 4;
+  d[4] = SPI.transfer16(0x90) >> 4; d[5] = SPI.transfer16(0xD0) >> 4;
+  SPI.transfer16(0);
   digitalWrite(T_CS, HIGH);
-  rawX = ax / n; rawY = ay / n; rawZ = z1;
-  // pressed if the IRQ line is low, or pressure/position look real (not floating 0 / 4095)
-  bool valid = rawX > 100 && rawX < 4000 && rawY > 100 && rawY < 4000;
-  bool pressed = irq || (z1 > 80 && valid) || (z1 + 4095 - z2 > 80 && valid);
-  if (!pressed || !valid) return false;
-  float rx = rawX, ry = rawY;
-  if (tSwap) { float t = rx; rx = ry; ry = t; }
-  float fx = constrain((rx - 200) / 3700.0, 0.0, 1.0);
-  float fy = constrain((ry - 200) / 3700.0, 0.0, 1.0);
-  if (tXInv) fx = 1 - fx;
-  if (tYInv) fy = 1 - fy;
-  x = fx * 239; y = fy * 319;
+  SPI.endTransaction();
+  rawX = bestTwoAvg(d[0], d[2], d[4]);
+  rawY = bestTwoAvg(d[1], d[3], d[5]);
+  rawZ = 1;
+  // LilyGO default calibration for 240x320: x raw 1788..285, y raw 1877..311
+  x = constrain(map(rawX, 1788, 285, 0, 240), 0, 239);
+  y = constrain(map(rawY, 1877, 311, 0, 320), 0, 319);
+  if (tXInv) x = 239 - x;
+  if (tYInv) y = 319 - y;
   return true;
 }
 
@@ -429,8 +430,8 @@ void goHome() { screen = HOME; drawHome(); }
 void setup() {
   pinMode(PIN_PWR_EN, OUTPUT); digitalWrite(PIN_PWR_EN, HIGH);
   pinMode(PIN_PWR_ON, OUTPUT); digitalWrite(PIN_PWR_ON, HIGH);
-  pinMode(T_SCLK, OUTPUT); pinMode(T_MOSI, OUTPUT); pinMode(T_MISO, INPUT); pinMode(T_CS, OUTPUT); pinMode(T_IRQ, INPUT_PULLUP);
-  digitalWrite(T_CS, HIGH); digitalWrite(T_SCLK, LOW);
+  SPI.begin(T_SCLK, T_MISO, T_MOSI); pinMode(T_CS, OUTPUT); pinMode(T_IRQ, INPUT_PULLUP);
+  digitalWrite(T_CS, HIGH);
   tft.init(); tft.setRotation(0); tft.fillScreen(TFT_BLACK);
   pinMode(TFT_BL, OUTPUT); digitalWrite(TFT_BL, HIGH);
   SD_MMC.setPins(PIN_SD_CLK, PIN_SD_CMD, PIN_SD_D0);
