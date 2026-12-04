@@ -52,6 +52,7 @@ enum Kind { K_MUSIC, K_FILES, K_VIDEO, K_FEEDS, K_EPISODES };
 Screen screen = HOME;
 Kind kind = K_MUSIC;
 bool dirty = true;
+void startCal();
 
 // ---------- touch: sampled at 250 Hz on its own core, smoothed, debounced ----------
 #define SPI_SETTING SPISettings(2000000, MSBFIRST, SPI_MODE0)
