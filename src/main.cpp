@@ -29,7 +29,6 @@
 // Header pins (GPIO 21 is the OK button, so not used). Change in /config.txt on the SD card.
 int PIN_BCLK = 15, PIN_LRC = 16, PIN_DOUT = 17;   // I2S audio out -> bridge board
 int PIN_UART_TX = 18, PIN_UART_RX = 44;           // control link to the bridge board
-bool tXInv = false, tYInv = false;
 
 const int W = 240, H = 320;
 TFT_eSPI tft;
@@ -48,7 +47,7 @@ bool sdOk = false;
 static inline uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) { return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3); }
 const uint16_t C_BG = 0x0861, C_BAR = 0x2A6F, C_TXT = 0xFFFF, C_DIM = 0x9CF3, C_LINE = 0x2104, C_ACC = 0x04DF;
 
-enum Screen { HOME, LIST, NOTES, MAPS, GAMES, PINBALL, RUNNER, BT, INFO };
+enum Screen { HOME, LIST, NOTES, MAPS, GAMES, PINBALL, RUNNER, BT, INFO, CAL };
 enum Kind { K_MUSIC, K_FILES, K_VIDEO, K_FEEDS, K_EPISODES };
 Screen screen = HOME;
 Kind kind = K_MUSIC;
@@ -62,7 +61,11 @@ static int16_t bestTwoAvg(int16_t x, int16_t y, int16_t z) {
   if (db <= da && db <= dc) return (x + z) >> 1;
   return (y + z) >> 1;
 }
-bool readTouchRaw(float &x, float &y) {
+// calibration: screen = a * raw + b (set by the calibration screen, saved in flash)
+volatile float calAx = -0.15968f, calBx = 285.5f, calAy = -0.20434f, calBy = 383.5f;   // LilyGO default for 240x320
+volatile bool calSwap = false;
+volatile int tRawX = 0, tRawY = 0;
+bool readTouchRaw(int &rx, int &ry) {
   if (digitalRead(T_IRQ) == HIGH) return false;
   int16_t d[6];
   SPI.beginTransaction(SPI_SETTING);
@@ -72,29 +75,26 @@ bool readTouchRaw(float &x, float &y) {
   SPI.transfer16(0);
   digitalWrite(T_CS, HIGH);
   SPI.endTransaction();
-  int rx = bestTwoAvg(d[0], d[2], d[4]), ry = bestTwoAvg(d[1], d[3], d[5]);
-  // LilyGO default calibration for 240x320
-  x = constrain(map(rx, 1788, 285, 0, 240), 0, 239);
-  y = constrain(map(ry, 1877, 311, 0, 320), 0, 319);
-  if (tXInv) x = 239 - x;
-  if (tYInv) y = 319 - y;
-  return true;
+  rx = bestTwoAvg(d[0], d[2], d[4]); ry = bestTwoAvg(d[1], d[3], d[5]);
+  return rx > 0 && ry > 0 && rx < 4095 && ry < 4095;
 }
 volatile bool tDown = false;
 volatile float tX = 0, tY = 0;
 void touchTask(void *) {
-  bool d = false; int hold = 0, missed = 0; float fx = 0, fy = 0;
+  bool d = false; int missed = 0; float fx = 0, fy = 0;
   for (;;) {
-    float x, y;
-    if (readTouchRaw(x, y)) {
-      missed = 0;
-      if (!d) { if (++hold >= 2) { d = true; fx = x; fy = y; } }
-      else { fx += (x - fx) * 0.5f; fy += (y - fy) * 0.5f; }
-      if (d) { tX = fx; tY = fy; tDown = true; }
-    } else {
-      hold = 0;
-      if (d && ++missed >= 3) { d = false; tDown = false; }
-    }
+    int rx, ry;
+    if (readTouchRaw(rx, ry)) {
+      missed = 0; tRawX = rx; tRawY = ry;
+      float h = calSwap ? ry : rx, v = calSwap ? rx : ry;
+      float x = constrain(calAx * h + calBx, 0.0f, 239.0f), y = constrain(calAy * v + calBy, 0.0f, 319.0f);
+      if (!d) { d = true; fx = x; fy = y; }
+      else {
+        float dist = fabsf(x - fx) + fabsf(y - fy);
+        if (dist > 2.5f) { float a = dist > 14 ? 0.8f : 0.5f; fx += (x - fx) * a; fy += (y - fy) * a; }   // ignore tiny jitter, follow real movement quickly
+      }
+      tX = fx; tY = fy; tDown = true;
+    } else if (d && ++missed >= 5) { d = false; tDown = false; }   // 20 ms of no contact = finger lifted (bridges flickery light taps)
     vTaskDelay(4 / portTICK_PERIOD_MS);
   }
 }
@@ -149,8 +149,6 @@ void loadConfig() {
     else if (k == "dout") PIN_DOUT = v.toInt();
     else if (k == "uart_tx") PIN_UART_TX = v.toInt();
     else if (k == "uart_rx") PIN_UART_RX = v.toInt();
-    else if (k == "txinv") tXInv = v.toInt();
-    else if (k == "tyinv") tYInv = v.toInt();
     else if (k == "ssid") wifiSsid = v;
     else if (k == "pass") wifiPass = v;
     else if (k == "volume") vol = constrain(v.toFloat(), 0.0, 1.0);
@@ -796,8 +794,10 @@ void btUpdateDraw() {
 // ---------- screen: info ----------
 void infoUpdateDraw() {
   if (tappedIn(80, 270, 80, 40)) { screen = HOME; dirty = true; return; }
+  if (tappedIn(20, 228, 200, 34)) { startCal(); return; }
   if (!dirty) return;
   fb.fillSprite(C_BG); fbHeader("Info");
+  fbButton(20, 228, 200, 34, "Recalibrate touch", rgb(30, 100, 200), held(20, 228, 200, 34));
   fb.setTextColor(C_TXT, C_BG); fb.setTextDatum(TL_DATUM);
   fb.drawString(String("Audio out (I2S): BCLK ") + PIN_BCLK + "  LRC " + PIN_LRC, 8, 40, 2);
   fb.drawString(String("               DATA ") + PIN_DOUT, 8, 58, 2);
@@ -806,9 +806,47 @@ void infoUpdateDraw() {
   fb.drawString(String("Free PSRAM ") + ESP.getFreePsram() / 1024 + " KB", 8, 134, 2);
   fb.drawString(sdOk ? "SD card: OK" : "SD card: missing", 8, 160, 2);
   fb.setTextColor(C_DIM, C_BG);
-  fb.drawString("Change pins in /config.txt", 8, 196, 2);
-  fb.drawString("on the SD card.", 8, 214, 2);
+  fb.drawString("Change pins in /config.txt", 8, 190, 2);
+  fb.drawString("on the SD card.", 8, 206, 2);
   fbButton(80, 270, 80, 40, "Home", rgb(0, 110, 60), held(80, 270, 80, 40));
+}
+
+// ---------- screen: touch calibration (tap 4 crosses; saved in flash) ----------
+const float CAL_T[4][2] = {{20, 20}, {220, 20}, {20, 300}, {220, 300}};
+int calStep = 0, calPhase = 0, calCnt = 0; float calRX[4], calRY[4]; double calSX = 0, calSY = 0; uint32_t calT0 = 0; bool calFailed = false;
+void startCal() { calStep = 0; calPhase = 0; calFailed = false; screen = CAL; dirty = true; }
+void finishCal() {
+  float dxx = (calRX[1] + calRX[3] - calRX[0] - calRX[2]) / 2, dxy = (calRY[1] + calRY[3] - calRY[0] - calRY[2]) / 2;
+  bool sw = fabsf(dxy) > fabsf(dxx);
+  auto Hh = [&](int i) { return sw ? calRY[i] : calRX[i]; };
+  auto Vv = [&](int i) { return sw ? calRX[i] : calRY[i]; };
+  float h0 = (Hh(0) + Hh(2)) / 2, h1 = (Hh(1) + Hh(3)) / 2, v0 = (Vv(0) + Vv(1)) / 2, v1 = (Vv(2) + Vv(3)) / 2;
+  if (fabsf(h1 - h0) < 200 || fabsf(v1 - v0) < 200) { calFailed = true; calStep = 0; calPhase = 0; return; }
+  float ax = 200.0f / (h1 - h0), bx = 20 - ax * h0, ay = 280.0f / (v1 - v0), by = 20 - ay * v0;
+  calAx = ax; calBx = bx; calAy = ay; calBy = by; calSwap = sw;
+  prefs.putFloat("cax", ax); prefs.putFloat("cbx", bx); prefs.putFloat("cay", ay); prefs.putFloat("cby", by); prefs.putBool("csw", sw);
+  screen = HOME; dirty = true;
+}
+void calUpdateDraw() {
+  if (calPhase == 0 && isDown) { calPhase = 1; calSX = calSY = 0; calCnt = 0; calT0 = millis(); }
+  else if (calPhase == 1) {
+    if (isDown) {
+      calSX += tRawX; calSY += tRawY; calCnt++;
+      if (millis() - calT0 > 450 && calCnt > 8) { calRX[calStep] = calSX / calCnt; calRY[calStep] = calSY / calCnt; calPhase = 2; }
+    } else calPhase = 0;
+  } else if (calPhase == 2 && !isDown) { calStep++; calPhase = 0; if (calStep >= 4) finishCal(); }
+  fb.fillSprite(C_BG); fbHeader("Touch calibration");
+  fb.setTextColor(C_TXT, C_BG); fb.setTextDatum(MC_DATUM);
+  fb.drawString("Press and hold each cross", W / 2, 140, 2);
+  fb.drawString("with a fingertip or stylus", W / 2, 162, 2);
+  fb.drawString(String("Step ") + (min(calStep, 3) + 1) + " of 4", W / 2, 190, 2);
+  if (calFailed) { fb.setTextColor(TFT_ORANGE, C_BG); fb.drawString("That didn't look right, try again", W / 2, 220, 2); }
+  if (calStep < 4) {
+    int cx = CAL_T[calStep][0], cy = CAL_T[calStep][1];
+    uint16_t c = calPhase == 1 ? TFT_GREEN : TFT_RED;
+    fb.drawFastHLine(cx - 14, cy, 29, c); fb.drawFastVLine(cx, cy - 14, 29, c); fb.drawCircle(cx, cy, 9, c);
+  }
+  dirty = true;
 }
 
 // ---------- home ----------
@@ -859,6 +897,8 @@ void setup() {
   if (sdOk) { loadConfig(); SD_MMC.mkdir("/music"); }
   prefs.begin("thmi", false); bestPinball = prefs.getInt("pin", 0); bestRunner = prefs.getInt("run", 0);
   Serial1.begin(115200, SERIAL_8N1, PIN_UART_RX, PIN_UART_TX);
+  if (prefs.isKey("cax")) { calAx = prefs.getFloat("cax"); calBx = prefs.getFloat("cbx"); calAy = prefs.getFloat("cay"); calBy = prefs.getFloat("cby"); calSwap = prefs.getBool("csw", false); }
+  else startCal();
   amx = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(audioTask, "audio", 8192, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(touchTask, "touch", 4096, NULL, 3, NULL, 0);
@@ -885,6 +925,7 @@ void loop() {
     case RUNNER: runnerUpdateDraw(); break;
     case BT: btUpdateDraw(); break;
     case INFO: infoUpdateDraw(); break;
+    case CAL: calUpdateDraw(); break;
   }
   if (screen != before) { dirty = true; return; }   // new screen: draw it next frame
   if (dirty) { fb.pushSprite(0, 0); dirty = false; }
