@@ -52,6 +52,7 @@ enum Kind { K_MUSIC, K_FILES, K_VIDEO, K_FEEDS, K_EPISODES };
 Screen screen = HOME;
 Kind kind = K_MUSIC;
 bool dirty = true;
+float pushUs = 0;
 void startCal();
 
 // ---------- touch: sampled at 250 Hz on its own core, smoothed, debounced ----------
@@ -92,7 +93,7 @@ void touchTask(void *) {
       if (!d) { d = true; fx = x; fy = y; }
       else {
         float dist = fabsf(x - fx) + fabsf(y - fy);
-        if (dist > 2.5f) { float a = dist > 14 ? 0.8f : 0.5f; fx += (x - fx) * a; fy += (y - fy) * a; }   // ignore tiny jitter, follow real movement quickly
+        if (dist > 2.5f) { float a = dist > 10 ? 0.9f : 0.6f; fx += (x - fx) * a; fy += (y - fy) * a; }   // ignore tiny jitter, follow real movement quickly
       }
       tX = fx; tY = fy; tDown = true;
     } else if (d && ++missed >= 5) { d = false; tDown = false; }   // 20 ms of no contact = finger lifted (bridges flickery light taps)
@@ -114,6 +115,15 @@ void pollInput() {
     lx = x; ly = y; curX = x; curY = y;
   }
   if (!d && prev && !dragging) { tapped = true; tapX = curX; tapY = curY; }
+  // tap position = average of the steady part of the contact (the first and last samples are the noisiest)
+  static float hxs[16], hys[16]; static int hn = 0;
+  if (justDown) hn = 0;
+  if (d && hn < 16) { hxs[hn] = x; hys[hn] = y; hn++; }
+  if (!d && prev && !dragging && hn > 0) {
+    int a = hn >= 5 ? 1 : 0, b = hn >= 5 ? hn - 3 : hn - 1; float sx = 0, sy = 0;
+    for (int i = a; i <= b; i++) { sx += hxs[i]; sy += hys[i]; }
+    tapX = sx / (b - a + 1); tapY = sy / (b - a + 1);
+  }
   if (d != prev) dirty = true;
   prev = d; isDown = d;
 }
@@ -806,6 +816,7 @@ void infoUpdateDraw() {
   fb.drawString(String("Free RAM ") + ESP.getFreeHeap() / 1024 + " KB", 8, 116, 2);
   fb.drawString(String("Free PSRAM ") + ESP.getFreePsram() / 1024 + " KB", 8, 134, 2);
   fb.drawString(sdOk ? "SD card: OK" : "SD card: missing", 8, 160, 2);
+  fb.drawString(String("Screen push: ") + (int)(pushUs / 1000) + " ms/frame", 8, 178, 2);
   fb.setTextColor(C_DIM, C_BG);
   fb.drawString("Change pins in /config.txt", 8, 190, 2);
   fb.drawString("on the SD card.", 8, 206, 2);
@@ -908,7 +919,7 @@ void setup() {
 uint32_t lastFrame = 0;
 void loop() {
   uint32_t now = millis();
-  if (now - lastFrame < 16) { delay(1); return; }     // ~60 frames per second
+  if (now - lastFrame < 10) { delay(1); return; }     // up to ~100 frames per second
   lastFrame = now;
   pollInput();
   btPoll();
@@ -929,5 +940,5 @@ void loop() {
     case CAL: calUpdateDraw(); break;
   }
   if (screen != before) { dirty = true; return; }   // new screen: draw it next frame
-  if (dirty) { fb.pushSprite(0, 0); dirty = false; }
+  if (dirty) { uint32_t t0 = micros(); fb.pushSprite(0, 0); pushUs = pushUs * 0.9f + (micros() - t0) * 0.1f; dirty = false; }
 }

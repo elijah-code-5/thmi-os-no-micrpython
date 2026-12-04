@@ -31,6 +31,8 @@ static bool primed = false;
 BluetoothA2DPSource a2dp;
 Preferences prefs;
 String savedName;
+volatile uint32_t lastUart = 0;   // last time the T-HMI said something
+volatile bool uartSeen = false;
 static inline uint32_t level() { return head - tail; }
 
 void readerTask(void *) {
@@ -68,8 +70,17 @@ int32_t getFrames(Frame *frames, int32_t count) {
 
 // called for every device found while searching; true = connect to it
 bool onFound(const char *ssid, esp_bd_addr_t addr, int rssi) {
-  if (ssid && ssid[0]) { Serial2.print("DEV:"); Serial2.print(ssid); Serial2.print('\n'); }
-  return savedName.length() && savedName == ssid;
+  if (!ssid || !ssid[0]) return false;
+  Serial.printf("found: %s (%d dBm)\n", ssid, rssi);
+  Serial2.print("DEV:"); Serial2.print(ssid); Serial2.print('\n');
+  if (savedName.length()) return savedName == ssid;
+  // Nothing chosen yet. If the T-HMI isn't talking to us (no serial wires), pair with the first headphones found.
+  if (!uartSeen && millis() > 12000) {
+    savedName = ssid; prefs.putString("bt", savedName);
+    Serial.printf("auto-pairing with %s\n", ssid);
+    return true;
+  }
+  return false;
 }
 
 void sendStatus() {
@@ -79,6 +90,7 @@ void sendStatus() {
 
 void handleLine(String l) {
   l.trim();
+  uartSeen = true; lastUart = millis();
   if (l == "PING") sendStatus();
   else if (l == "FORGET") { prefs.putString("bt", ""); delay(100); ESP.restart(); }
   else if (l.startsWith("SET:")) { prefs.putString("bt", l.substring(4)); delay(100); ESP.restart(); }
@@ -86,6 +98,7 @@ void handleLine(String l) {
 }
 
 void setup() {
+  Serial.begin(115200);
   Serial2.begin(115200, SERIAL_8N1, UART_RX, UART_TX);
   prefs.begin("bridge", false);
   savedName = prefs.getString("bt", HEADPHONE_NAME);
@@ -115,10 +128,12 @@ void setup() {
   a2dp.set_data_callback_in_frames(getFrames);
   a2dp.start("bridge");
   a2dp.set_volume(76);
+  Serial.printf("bridge up, saved name: '%s'\n", savedName.c_str());
 }
 
 void loop() {
-  static String line;
+  static String line; static uint32_t lastLog = 0;
+  if (millis() - lastLog > 5000) { lastLog = millis(); Serial.printf("connected=%d name='%s' uart=%d buffer=%u\n", a2dp.is_connected(), savedName.c_str(), uartSeen, (unsigned)level()); }
   while (Serial2.available()) {
     char c = Serial2.read();
     if (c == '\n') { handleLine(line); line = ""; } else if (line.length() < 80) line += c;
