@@ -223,7 +223,7 @@ std::vector<String> names, urls;
 std::vector<bool> isDir;
 String curDir = "/";
 float scrollY = 0, scrollV = 0;
-const int LIST_Y = 28, LIST_H = 240, ROWH = 34;
+const int LISTY = 28, LISTH = 240, ROWH = 34;
 void openEpisodes(int idx);
 void downloadEpisode(int idx);
 void playVideo(const String &path);
@@ -378,7 +378,7 @@ void playVideo(const String &path) {
 // ---------- screen: lists ----------
 void listUpdateDraw() {
   int n = names.size();
-  float maxScroll = max(0, n * ROWH - LIST_H);
+  float maxScroll = max(0, n * ROWH - LISTH);
   if (dragging && isDown) { scrollY -= dragDy; scrollV = scrollV * 0.4f + (-dragDy) * 0.6f; }
   else if (!isDown) { scrollY += scrollV; scrollV *= 0.93f; if (fabsf(scrollV) < 0.25f) scrollV = 0; }
   if (scrollY < 0) { scrollY = 0; scrollV = 0; }
@@ -386,8 +386,8 @@ void listUpdateDraw() {
   if (scrollV != 0 || (dragging && isDown && dragDy != 0)) dirty = true;
 
   // taps
-  if (tapped && tapY >= LIST_Y && tapY < LIST_Y + LIST_H) {
-    int idx = (int)((tapY - LIST_Y + scrollY) / ROWH);
+  if (tapped && tapY >= LISTY && tapY < LISTY + LISTH) {
+    int idx = (int)((tapY - LISTY + scrollY) / ROWH);
     if (idx >= 0 && idx < n) {
       statusMsg = "";
       if (kind == K_FEEDS) openEpisodes(idx);
@@ -402,7 +402,7 @@ void listUpdateDraw() {
     }
     dirty = true;
   }
-  const int FY = LIST_Y + LIST_H;
+  const int FY = LISTY + LISTH;
   if (tappedIn(3, FY + 18, 54, 30)) { stopAudio(); screen = HOME; dirty = true; return; }
   if (tappedIn(63, FY + 18, 54, 30)) { stopAudio(); dirty = true; }
   if (tappedIn(123, FY + 18, 54, 30)) { setVolume(vol - 0.1f); dirty = true; }
@@ -410,18 +410,18 @@ void listUpdateDraw() {
 
   if (!dirty) return;
   fb.fillSprite(C_BG);
-  int pressedIdx = (isDown && !dragging && pressY >= LIST_Y && pressY < LIST_Y + LIST_H) ? (int)((pressY - LIST_Y + scrollY) / ROWH) : -1;
+  int pressedIdx = (isDown && !dragging && pressY >= LISTY && pressY < LISTY + LISTH) ? (int)((pressY - LISTY + scrollY) / ROWH) : -1;
   fb.setTextDatum(ML_DATUM);
   for (int i = 0; i < n; i++) {
-    float y = LIST_Y + i * ROWH - scrollY;
-    if (y > FY || y + ROWH < LIST_Y) continue;
+    float y = LISTY + i * ROWH - scrollY;
+    if (y > FY || y + ROWH < LISTY) continue;
     if (i == pressedIdx) fb.fillRect(0, (int)y, W, ROWH, rgb(40, 70, 120));
     fb.fillRect(8, (int)y + 11, 10, 12, isDir[i] ? TFT_YELLOW : (kind == K_VIDEO ? TFT_MAGENTA : TFT_CYAN));
     fb.setTextColor(C_TXT, i == pressedIdx ? rgb(40, 70, 120) : C_BG);
     fb.drawString(shorten(names[i], 25), 26, (int)y + ROWH / 2, 2);
     fb.drawFastHLine(0, (int)y + ROWH - 1, W, C_LINE);
   }
-  if (n == 0) { fb.setTextColor(C_DIM, C_BG); fb.drawString(sdOk ? "Nothing here" : "No SD card", 10, LIST_Y + 20, 2); }
+  if (n == 0) { fb.setTextColor(C_DIM, C_BG); fb.drawString(sdOk ? "Nothing here" : "No SD card", 10, LISTY + 20, 2); }
   fb.fillRect(0, FY, W, H - FY, C_BG);
   String t = kind == K_MUSIC ? "Music" : kind == K_VIDEO ? "Videos" : kind == K_FEEDS ? "Podcasts" : kind == K_EPISODES ? "Episodes" : "Files";
   fbHeader(t + (kind == K_FILES || kind == K_MUSIC || kind == K_VIDEO ? "  " + curDir : ""));
@@ -432,7 +432,7 @@ void listUpdateDraw() {
   fbButton(123, FY + 18, 54, 30, "Vol-", rgb(70, 70, 90), held(123, FY + 18, 54, 30));
   fbButton(183, FY + 18, 54, 30, "Vol+", rgb(70, 70, 90), held(183, FY + 18, 54, 30));
   // scrollbar
-  if (maxScroll > 0) { int bh = max(20, (int)(LIST_H * LIST_H / (float)(n * ROWH))); int by = LIST_Y + (int)((LIST_H - bh) * scrollY / maxScroll); fb.fillRoundRect(W - 4, by, 3, bh, 1, C_DIM); }
+  if (maxScroll > 0) { int bh = max(20, (int)(LISTH * LISTH / (float)(n * ROWH))); int by = LISTY + (int)((LISTH - bh) * scrollY / maxScroll); fb.fillRoundRect(W - 4, by, 3, bh, 1, C_DIM); }
 }
 
 // ---------- screen: notes (smoothed ink) ----------
@@ -561,7 +561,7 @@ void mapsUpdateDraw() {
         if (tx < 0 || ty < 0) continue;
         Tile *t = tileGet(mapZ, tx, ty);
         if (!t) { missing = true; continue; }
-        fb.pushImage(tx * 256 - wx0, ty * 256 - wy0 + LIST_Y, 256, 256, t->px);
+        fb.pushImage(tx * 256 - wx0, ty * 256 - wy0 + LISTY, 256, 256, t->px);
       }
     fb.setSwapBytes(false);
     if (missing) dirty = true;
@@ -578,7 +578,7 @@ void mapsUpdateDraw() {
     fb.drawString("(256x256 baseline JPEG,", 10, 124, 2);
     fb.drawString("standard slippy-map tiles)", 10, 144, 2);
   } else {
-    fb.drawFastHLine(W / 2 - 6, LIST_Y + 120, 12, TFT_RED); fb.drawFastVLine(W / 2, LIST_Y + 114, 12, TFT_RED);
+    fb.drawFastHLine(W / 2 - 6, LISTY + 120, 12, TFT_RED); fb.drawFastVLine(W / 2, LISTY + 114, 12, TFT_RED);
     fb.drawString("drag to move", 6, FY + 8, 2);
   }
   fbButton(3, FY + 18, 54, 30, "Home", rgb(0, 110, 60), held(3, FY + 18, 54, 30));
