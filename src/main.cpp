@@ -69,6 +69,7 @@ static int16_t bestTwoAvg(int16_t x, int16_t y, int16_t z) {
 // calibration: screen = a * raw + b (defaults below are the straight mapping; the Info screen can recalibrate)
 volatile float calAx = 240.0f / 4080.0f, calBx = -10.0f * 240.0f / 4080.0f, calAy = 320.0f / 4080.0f, calBy = -10.0f * 320.0f / 4080.0f;
 volatile bool calSwap = false;
+volatile int tMode = 0;   // bit0 = flip X, bit1 = flip Y, bit2 = swap X/Y   (cycled with the BOOT button)
 volatile int tRawX = 0, tRawY = 0, tRawZ = 0;
 static int rd12(uint8_t cmd) {
   uint8_t tx[3] = {cmd, 0, 0}, rx[3] = {0, 0, 0};
@@ -112,6 +113,10 @@ void touchTask(void *) {
       missed = 0; tRawX = rx; tRawY = ry;
       float h = calSwap ? ry : rx, v = calSwap ? rx : ry;
       float x = constrain(calAx * h + calBx, 0.0f, 239.0f), y = constrain(calAy * v + calBy, 0.0f, 319.0f);
+      int m = tMode;
+      if (m & 4) { float nx = y / 319.0f * 239.0f, ny = x / 239.0f * 319.0f; x = nx; y = ny; }
+      if (m & 1) x = 239 - x;
+      if (m & 2) y = 319 - y;
       if (!d) { d = true; fx = x; fy = y; }
       else {
         float dist = fabsf(x - fx) + fabsf(y - fy);
@@ -934,6 +939,8 @@ void setup() {
   if (sdOk) { loadConfig(); SD_MMC.mkdir("/music"); }
   prefs.begin("thmi", false); bestPinball = prefs.getInt("pin", 0); bestRunner = prefs.getInt("run", 0);
   Serial1.begin(115200, SERIAL_8N1, PIN_UART_RX, PIN_UART_TX);
+  tMode = prefs.getInt("tmode", 0);
+  pinMode(0, INPUT_PULLUP);
   if (prefs.isKey("c2ax")) { calAx = prefs.getFloat("c2ax"); calBx = prefs.getFloat("c2bx"); calAy = prefs.getFloat("c2ay"); calBy = prefs.getFloat("c2by"); calSwap = prefs.getBool("c2sw", false); }
   amx = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(audioTask, "audio", 8192, NULL, 2, NULL, 0);
@@ -947,6 +954,11 @@ void loop() {
   lastFrame = now;
   pollInput();
   btPoll();
+  static bool bootPrev = true; static uint32_t toastUntil = 0;
+  bool bootNow = digitalRead(0);
+  if (!bootNow && bootPrev) { tMode = (tMode + 1) & 7; prefs.putInt("tmode", tMode); toastUntil = millis() + 2500; dirty = true; }
+  bootPrev = bootNow;
+  if (millis() < toastUntil) dirty = true;
   if (trackEnded) { trackEnded = false; stopAudio(); dirty = true; }
   Screen before = screen;
   bool game = screen == PINBALL || screen == RUNNER;
@@ -964,5 +976,19 @@ void loop() {
     case CAL: calUpdateDraw(); break;
   }
   if (screen != before) { dirty = true; return; }   // new screen: draw it next frame
+  if (isDown) dirty = true;
+  if (dirty && screen != CAL) {
+    if (isDown) {   // cursor ring at the touch point + raw values, so you can see where the screen thinks you are touching
+      fb.drawCircle((int)curX, (int)curY, 9, TFT_WHITE); fb.drawCircle((int)curX, (int)curY, 10, TFT_BLACK); fb.fillCircle((int)curX, (int)curY, 2, TFT_RED);
+      fb.setTextColor(TFT_WHITE, TFT_BLACK); fb.setTextDatum(BL_DATUM);
+      fb.drawString(String((int)curX) + "," + (int)curY + "  raw " + tRawX + "," + tRawY + " z" + tRawZ, 2, H - 2, 1);
+    }
+    if (millis() < toastUntil) {
+      fb.fillRoundRect(10, 140, 220, 44, 8, TFT_BLACK); fb.drawRoundRect(10, 140, 220, 44, 8, TFT_WHITE);
+      fb.setTextColor(TFT_WHITE, TFT_BLACK); fb.setTextDatum(MC_DATUM);
+      fb.drawString(String("Touch mode ") + tMode + " of 7", 120, 154, 2);
+      fb.drawString(String(tMode & 1 ? "flipX " : "") + (tMode & 2 ? "flipY " : "") + (tMode & 4 ? "swap" : (tMode ? "" : "normal")), 120, 172, 2);
+    }
+  }
   if (dirty) { uint32_t t0 = micros(); fb.pushSprite(0, 0); pushUs = pushUs * 0.9f + (micros() - t0) * 0.1f; dirty = false; }
 }
