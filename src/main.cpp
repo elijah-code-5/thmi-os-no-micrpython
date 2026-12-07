@@ -105,25 +105,27 @@ void touchTask(void *) {
 bool isDown = false, tapped = false, dragging = false, justDown = false;
 float pressX = 0, pressY = 0, curX = 0, curY = 0, tapX = 0, tapY = 0, dragDy = 0, dragDx = 0;
 void pollInput() {
-  static bool prev = false; static float lx = 0, ly = 0;
+  static bool prev = false, fired = false; static float lx = 0, ly = 0; static uint32_t downMs = 0;
+  static float hxs[16], hys[16]; static int hn = 0;
   bool d = tDown; float x = tX, y = tY;
   tapped = false; justDown = false; dragDy = 0; dragDx = 0;
-  if (d && !prev) { pressX = x; pressY = y; dragging = false; justDown = true; lx = x; ly = y; }
+  if (d && !prev) { pressX = x; pressY = y; dragging = false; justDown = true; lx = x; ly = y; downMs = millis(); fired = false; hn = 0; }
   if (d) {
-    if (!dragging && (fabsf(y - pressY) > 10 || fabsf(x - pressX) > 10)) dragging = true;
+    if (!dragging && (fabsf(y - pressY) > 14 || fabsf(x - pressX) > 14)) dragging = true;
     if (dragging) { dragDy = y - ly; dragDx = x - lx; }
     lx = x; ly = y; curX = x; curY = y;
+    if (hn < 16) { hxs[hn] = x; hys[hn] = y; hn++; }
   }
-  if (!d && prev && !dragging) { tapped = true; tapX = curX; tapY = curY; }
-  // tap position = average of the steady part of the contact (the first and last samples are the noisiest)
-  static float hxs[16], hys[16]; static int hn = 0;
-  if (justDown) hn = 0;
-  if (d && hn < 16) { hxs[hn] = x; hys[hn] = y; hn++; }
-  if (!d && prev && !dragging && hn > 0) {
+  // tap position = average of the steady part of the contact (first and last samples are the noisiest)
+  float ax = curX, ay = curY;
+  if (hn > 0) {
     int a = hn >= 5 ? 1 : 0, b = hn >= 5 ? hn - 3 : hn - 1; float sx = 0, sy = 0;
     for (int i = a; i <= b; i++) { sx += hxs[i]; sy += hys[i]; }
-    tapX = sx / (b - a + 1); tapY = sy / (b - a + 1);
+    ax = sx / (b - a + 1); ay = sy / (b - a + 1);
   }
+  // a finger that rests on a button for 0.4 s counts as a tap right away (no need to lift cleanly)
+  if (d && !dragging && !fired && millis() - downMs > 400) { fired = true; tapped = true; tapX = ax; tapY = ay; }
+  if (!d && prev && !dragging && !fired) { tapped = true; tapX = ax; tapY = ay; }
   if (d != prev) dirty = true;
   prev = d; isDown = d;
 }
