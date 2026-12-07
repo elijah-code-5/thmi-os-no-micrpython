@@ -63,22 +63,44 @@ static int16_t bestTwoAvg(int16_t x, int16_t y, int16_t z) {
   if (db <= da && db <= dc) return (x + z) >> 1;
   return (y + z) >> 1;
 }
-// calibration: screen = a * raw + b (set by the calibration screen, saved in flash)
-volatile float calAx = -0.15968f, calBx = 285.5f, calAy = -0.20434f, calBy = 383.5f;   // LilyGO default for 240x320
+// Touch reading copied from the MicroPythonOS driver that works on this board:
+// 3-byte reads (12-bit values), pressure check (Z1 + 4096 - Z2 >= 400), 5 samples averaged, shaky readings rejected,
+// raw 10..4090 mapped straight to the screen.  X channel = command 0xD0, Y channel = command 0x90.
+// calibration: screen = a * raw + b (defaults below are the straight mapping; the Info screen can recalibrate)
+volatile float calAx = 240.0f / 4080.0f, calBx = -10.0f * 240.0f / 4080.0f, calAy = 320.0f / 4080.0f, calBy = -10.0f * 320.0f / 4080.0f;
 volatile bool calSwap = false;
-volatile int tRawX = 0, tRawY = 0;
+volatile int tRawX = 0, tRawY = 0, tRawZ = 0;
+static int rd12(uint8_t cmd) {
+  uint8_t tx[3] = {cmd, 0, 0}, rx[3] = {0, 0, 0};
+  SPI.transferBytes(tx, rx, 3);
+  return (((int)rx[1] << 8) | rx[2]) >> 3;
+}
 bool readTouchRaw(int &rx, int &ry) {
-  if (digitalRead(T_IRQ) == HIGH) return false;
-  int16_t d[6];
-  SPI.beginTransaction(SPI_SETTING);
+  SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));
   digitalWrite(T_CS, LOW);
-  SPI.transfer16(0xB0); SPI.transfer16(0xC0);
-  for (int i = 0; i < 3; i++) { d[i * 2] = SPI.transfer16(0x90) >> 4; d[i * 2 + 1] = SPI.transfer16(0xD0) >> 4; }
-  SPI.transfer16(0);
+  int z1 = rd12(0xB0), z2 = rd12(0xC0);
+  int z = z1 + (4096 - z2);
+  tRawZ = z;
+  int px[5], py[5], n = 0;
+  if (z >= 400) {
+    uint32_t end = micros() + 5000;
+    while (micros() < end && n < 5) {
+      int x = rd12(0xD0); if (x < 10) continue;
+      int y = rd12(0x90); if (y > 4090) continue;
+      px[n] = x; py[n] = y; n++;
+    }
+  }
   digitalWrite(T_CS, HIGH);
   SPI.endTransaction();
-  rx = bestTwoAvg(d[0], d[2], d[4]); ry = bestTwoAvg(d[1], d[3], d[5]);
-  return rx > 0 && ry > 0 && rx < 4095 && ry < 4095;
+  if (n == 0) return false;
+  int mx = 0, my = 0;
+  for (int i = 0; i < n; i++) { mx += px[i]; my += py[i]; }
+  mx /= n; my /= n;
+  long dev = 0;
+  for (int i = 0; i < n; i++) dev += (long)(px[i] - mx) * (px[i] - mx) + (long)(py[i] - my) * (py[i] - my);
+  if (dev / n >= 2500) return false;      // shaky = not a clean touch
+  rx = mx; ry = my;
+  return true;
 }
 volatile bool tDown = false;
 volatile float tX = 0, tY = 0;
@@ -819,6 +841,7 @@ void infoUpdateDraw() {
   fb.drawString(String("Free PSRAM ") + ESP.getFreePsram() / 1024 + " KB", 8, 134, 2);
   fb.drawString(sdOk ? "SD card: OK" : "SD card: missing", 8, 160, 2);
   fb.drawString(String("Screen push: ") + (int)(pushUs / 1000) + " ms/frame", 8, 178, 2);
+  fb.drawString(String("Touch raw ") + tRawX + "," + tRawY + " z" + tRawZ + (tDown ? " DOWN" : ""), 8, 132 + 80, 2);
   fb.setTextColor(C_DIM, C_BG);
   fb.drawString("Change pins in /config.txt", 8, 190, 2);
   fb.drawString("on the SD card.", 8, 206, 2);
@@ -835,10 +858,10 @@ void finishCal() {
   auto Hh = [&](int i) { return sw ? calRY[i] : calRX[i]; };
   auto Vv = [&](int i) { return sw ? calRX[i] : calRY[i]; };
   float h0 = (Hh(0) + Hh(2)) / 2, h1 = (Hh(1) + Hh(3)) / 2, v0 = (Vv(0) + Vv(1)) / 2, v1 = (Vv(2) + Vv(3)) / 2;
-  if (fabsf(h1 - h0) < 200 || fabsf(v1 - v0) < 200) { calFailed = true; calStep = 0; calPhase = 0; return; }
+  if (fabsf(h1 - h0) < 800 || fabsf(v1 - v0) < 800) { calFailed = true; calStep = 0; calPhase = 0; return; }
   float ax = 200.0f / (h1 - h0), bx = 20 - ax * h0, ay = 280.0f / (v1 - v0), by = 20 - ay * v0;
   calAx = ax; calBx = bx; calAy = ay; calBy = by; calSwap = sw;
-  prefs.putFloat("cax", ax); prefs.putFloat("cbx", bx); prefs.putFloat("cay", ay); prefs.putFloat("cby", by); prefs.putBool("csw", sw);
+  prefs.putFloat("c2ax", ax); prefs.putFloat("c2bx", bx); prefs.putFloat("c2ay", ay); prefs.putFloat("c2by", by); prefs.putBool("c2sw", sw);
   screen = HOME; dirty = true;
 }
 void calUpdateDraw() {
@@ -911,8 +934,7 @@ void setup() {
   if (sdOk) { loadConfig(); SD_MMC.mkdir("/music"); }
   prefs.begin("thmi", false); bestPinball = prefs.getInt("pin", 0); bestRunner = prefs.getInt("run", 0);
   Serial1.begin(115200, SERIAL_8N1, PIN_UART_RX, PIN_UART_TX);
-  if (prefs.isKey("cax")) { calAx = prefs.getFloat("cax"); calBx = prefs.getFloat("cbx"); calAy = prefs.getFloat("cay"); calBy = prefs.getFloat("cby"); calSwap = prefs.getBool("csw", false); }
-  else startCal();
+  if (prefs.isKey("c2ax")) { calAx = prefs.getFloat("c2ax"); calBx = prefs.getFloat("c2bx"); calAy = prefs.getFloat("c2ay"); calBy = prefs.getFloat("c2by"); calSwap = prefs.getBool("c2sw", false); }
   amx = xSemaphoreCreateMutex();
   xTaskCreatePinnedToCore(audioTask, "audio", 8192, NULL, 2, NULL, 0);
   xTaskCreatePinnedToCore(touchTask, "touch", 4096, NULL, 3, NULL, 0);
